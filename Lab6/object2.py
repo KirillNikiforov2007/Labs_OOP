@@ -4,40 +4,43 @@ import tkinter as tk
 from collections import deque
 from tkinter import ttk
 
-import winipc as w
+import winipc
 from utils import format_points, unpack_ints
 
 
-class Object2:
+class Object2Window(tk.Tk):
     def __init__(self):
-        self.root = tk.Tk()
-        self.root.title("Object2 - дані")
-        self.root.geometry("360x480")
+        super().__init__()
+        self.title("Object2 — дані")
+        self.geometry("360x480")
+
         self.queue = deque()
-        self.msgwin = w.MessageWindow(w.OBJ2_CLASS, self.on_message)
+        self.message_window = winipc.MessageWindow(winipc.OBJ2_CLASS, self.on_message)
 
-        self.info = tk.Label(self.root, text="Очікування команди від Lab6...", anchor="w")
+        self.info = tk.Label(self, text="Очікування команди від Lab6...", anchor="w")
         self.info.pack(fill="x", padx=6, pady=4)
-        frame = tk.Frame(self.root)
-        frame.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(frame, columns=("n", "x", "y"), show="headings")
-        for c, t, wd in (("n", "№", 60), ("x", "x", 100), ("y", "y", 100)):
-            self.tree.heading(c, text=t)
-            self.tree.column(c, width=wd, anchor="center")
-        sb = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
 
-        self.root.protocol("WM_DELETE_WINDOW", self.close)
-        self.root.after(30, self.poll)
+        frame = tk.Frame(self)
+        frame.pack(fill="both", expand=True)
+
+        self.tree = ttk.Treeview(frame, columns=("number", "x", "y"), show="headings")
+        for name, title, width in (("number", "№", 60), ("x", "x", 100), ("y", "y", 100)):
+            self.tree.heading(name, text=title)
+            self.tree.column(name, width=width, anchor="center")
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scrollbar.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.after(30, self.poll)
 
     def on_message(self, msg, wparam, lparam):
-        if msg == w.WM_COPYDATA:
-            cmd, data = w.read_copydata(lparam)
-            self.queue.append((cmd, data))
+        if msg == winipc.WM_COPYDATA:
+            command, data = winipc.read_copydata(lparam)
+            self.queue.append((command, data))
             return 1
-        if msg == w.MSG_QUIT:
+        if msg == winipc.MSG_QUIT:
             self.queue.append((-1, b""))
             return 0
         return None
@@ -45,42 +48,40 @@ class Object2:
     def poll(self):
         try:
             while self.queue:
-                cmd, data = self.queue.popleft()
-                if cmd == -1:
+                command, data = self.queue.popleft()
+                if command == -1:
                     self.close()
                     return
-                if cmd == w.CMD_GENERATE:
+                if command == winipc.CMD_GENERATE:
                     self.generate(data)
-        except Exception as e:
-            self.info.config(text=f"Помилка: {e}")
-        self.root.after(30, self.poll)
+        except Exception as error:
+            self.info.config(text=f"Помилка: {error}")
+        self.after(30, self.poll)
 
     def generate(self, data):
-        n, xmin, xmax, ymin, ymax, x, y, wd, ht = unpack_ints(data)
-        self.root.geometry(f"{wd}x{ht}+{x}+{y}")
-        self.root.deiconify()
-        self.root.lift()
-        pts = [(random.randint(xmin, xmax), random.randint(ymin, ymax)) for _ in range(n)]
+        count, x_min, x_max, y_min, y_max, left, top, width, height = unpack_ints(data)
+        self.geometry(f"{width}x{height}+{left}+{top}")
+        self.deiconify()
+        self.lift()
+
+        points = [(random.randint(x_min, x_max), random.randint(y_min, y_max)) for _ in range(count)]
 
         self.tree.delete(*self.tree.get_children())
-        for i, (px, py) in enumerate(pts, 1):
-            self.tree.insert("", "end", values=(i, px, py))
-        self.info.config(text=f"Згенеровано {n} пар: x∈[{xmin};{xmax}], y∈[{ymin};{ymax}]")
+        for number, (x, y) in enumerate(points, 1):
+            self.tree.insert("", "end", values=(number, x, y))
+        self.info.config(text=f"Згенеровано {count} пар: x ∈ [{x_min}; {x_max}], y ∈ [{y_min}; {y_max}]")
 
-        w.clipboard_set_text(self.msgwin.hwnd, format_points(pts))
-        lab6 = w.find_window(w.LAB6_CLASS)
-        if lab6:
-            w.post_message(lab6, w.MSG_DATA_READY, n, self.msgwin.hwnd)
+        winipc.clipboard_set_text(self.message_window.hwnd, format_points(points))
+        manager = winipc.find_window(winipc.LAB6_CLASS)
+        if manager:
+            winipc.post_message(manager, winipc.MSG_DATA_READY, count, self.message_window.hwnd)
 
     def close(self):
-        self.msgwin.destroy()
-        self.root.destroy()
-
-    def run(self):
-        self.root.mainloop()
+        self.message_window.destroy()
+        self.destroy()
 
 
 if __name__ == "__main__":
-    if w.find_window(w.OBJ2_CLASS):
+    if winipc.find_window(winipc.OBJ2_CLASS):
         sys.exit(0)
-    Object2().run()
+    Object2Window().mainloop()
