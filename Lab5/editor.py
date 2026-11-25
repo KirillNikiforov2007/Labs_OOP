@@ -1,140 +1,159 @@
-from shapes import Shape
+import shape_types
+import shapes
+
+SIZE = 117
+
+ITEM_TAG = "item"
+SELECTION_TAG = "selection"
+SELECTION_COLOR = "blue"
 
 
-class MyEditor:
-    N = 117
-    _instance = None
+def to_number(text):
+    value = float(text)
+    return int(value) if value.is_integer() else value
 
-    def __init__(self):
-        if MyEditor._instance is not None:
-            raise RuntimeError("MyEditor - Singleton: використовуйте MyEditor.get_instance()")
-        self.canvas = None
-        self.pcshape = [None] * self.N
+
+class ShapeEditor:
+    instance = None
+
+    def __init__(self, canvas):
+        if ShapeEditor.instance is not None:
+            raise RuntimeError("ShapeEditor is a singleton: use get_instance()")
+        self.canvas = canvas
+        self.items = [None] * SIZE
         self.count = 0
-        self.type = 0
-        self.current = None
-        self.start = (0, 0)
-        self.sel_id = None
-        self._listeners = []
+        self.current_type = shape_types.TYPES[0][0]
+        self.shape = None
+        self.start_x = 0
+        self.start_y = 0
+        self.listeners = []
 
     @classmethod
-    def get_instance(cls):
-        if cls._instance is None:
-            cls._instance = cls()
-        return cls._instance
+    def get_instance(cls, canvas=None):
+        if cls.instance is None:
+            cls.instance = cls(canvas)
+        return cls.instance
 
     @classmethod
     def release_instance(cls):
-        if cls._instance is not None:
-            cls._instance.clear()
-            cls._instance = None
-
-    def attach(self, canvas):
-        self.canvas = canvas
+        if cls.instance is not None:
+            cls.instance.clear()
+            cls.instance = None
 
     def add_listener(self, callback):
-        self._listeners.append(callback)
+        self.listeners.append(callback)
 
-    def _notify(self, event, index=None):
-        for cb in self._listeners:
-            cb(event, index)
+    def notify(self):
+        for callback in self.listeners:
+            callback()
 
-    @staticmethod
-    def types():
-        return Shape.registry
+    def set_type(self, key):
+        self.current_type = key
 
-    def set_type(self, index):
-        self.type = index
+    def press(self, x, y):
+        self.start_x = x
+        self.start_y = y
+        self.shape = shape_types.create(self.current_type)
+        self.drag(x, y)
 
-    def on_press(self, x, y):
-        if self.current or self.count >= self.N:
-            self.canvas.bell()
+    def drag(self, x, y):
+        if self.shape is None:
             return
-        self.start = (x, y)
-        self.current = Shape.registry[self.type]()
-        self._update(x, y, rubber=True)
+        self.shape.set(self.start_x, self.start_y, x, y)
+        self.canvas.delete(shapes.RUBBER_TAG)
+        self.shape.show_rubber(self.canvas)
 
-    def on_motion(self, x, y):
-        if self.current:
-            self._update(x, y, rubber=True)
+    def release(self, x, y):
+        if self.shape is None:
+            return True
+        self.shape.set(self.start_x, self.start_y, x, y)
+        self.canvas.delete(shapes.RUBBER_TAG)
+        saved = self.add(self.shape)
+        self.shape = None
+        self.redraw()
+        if saved:
+            self.notify()
+        return saved
 
-    def on_release(self, x, y):
-        if not self.current:
-            return
-        self._update(x, y, rubber=False)
-        self.highlight(None)
-        self.pcshape[self.count] = self.current
+    def add(self, shape):
+        if self.count >= SIZE:
+            return False
+        self.items[self.count] = shape
         self.count += 1
-        self.current = None
-        self._notify("added", self.count - 1)
+        return True
 
-    def _update(self, x, y, rubber):
-        self.current.hide(self.canvas)
-        self.current.set(*self.start, x, y)
-        self.current.show(self.canvas, rubber)
+    def redraw(self):
+        self.canvas.delete(shapes.SHAPE_TAG)
+        for index in range(self.count):
+            self.items[index].show(self.canvas, ITEM_TAG + str(index))
 
     def rows(self):
-        return [(s.name, *s.coords()) for s in self.pcshape[:self.count]]
+        result = []
+        for index in range(self.count):
+            shape = self.items[index]
+            label = shape_types.LABELS[shape_types.key_of(shape)]
+            result.append((label, shape.x1, shape.y1, shape.x2, shape.y2))
+        return result
 
-    def highlight(self, index):
-        if self.sel_id is not None:
-            self.canvas.delete(self.sel_id)
-            self.sel_id = None
-        if index is not None and 0 <= index < self.count:
-            box = self.canvas.bbox(*self.pcshape[index].ids)
-            if box:
-                x1, y1, x2, y2 = box
-                self.sel_id = self.canvas.create_rectangle(x1 - 4, y1 - 4, x2 + 4, y2 + 4,
-                                                           outline="red", width=2)
+    def select(self, index):
+        self.canvas.delete(SELECTION_TAG)
+        if index is None or not 0 <= index < self.count:
+            return
+        box = self.canvas.bbox(ITEM_TAG + str(index))
+        if box:
+            x1, y1, x2, y2 = box
+            self.canvas.create_rectangle(
+                x1 - 4, y1 - 4, x2 + 4, y2 + 4,
+                outline=SELECTION_COLOR, width=2, tags=SELECTION_TAG,
+            )
 
     def remove(self, index):
         if not 0 <= index < self.count:
             return
-        self.highlight(None)
-        self.pcshape[index].hide(self.canvas)
-        for i in range(index, self.count - 1):
-            self.pcshape[i] = self.pcshape[i + 1]
+        self.select(None)
+        for position in range(index, self.count - 1):
+            self.items[position] = self.items[position + 1]
         self.count -= 1
-        self.pcshape[self.count] = None
-        self._notify("removed", index)
+        self.items[self.count] = None
+        self.redraw()
+        self.notify()
 
     def clear(self):
-        self.highlight(None)
-        for i in range(self.count):
-            self.pcshape[i].hide(self.canvas)
-            self.pcshape[i] = None
-        if self.current:
-            self.current.hide(self.canvas)
-            self.current = None
+        self.canvas.delete(shapes.SHAPE_TAG)
+        self.canvas.delete(shapes.RUBBER_TAG)
+        self.canvas.delete(SELECTION_TAG)
+        self.items = [None] * SIZE
         self.count = 0
+        self.shape = None
 
     def save(self, path):
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("# Lab5: тип x1 y1 x2 y2\n")
-            for s in self.pcshape[:self.count]:
-                f.write(s.to_line() + "\n")
+        with open(path, "w", encoding="utf-8") as file:
+            for index in range(self.count):
+                shape = self.items[index]
+                key = shape_types.key_of(shape)
+                file.write(f"{key} {shape.x1} {shape.y1} {shape.x2} {shape.y2}\n")
 
     def load(self, path):
-        loaded = skipped = 0
         self.clear()
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
+        loaded = 0
+        skipped = 0
+        with open(path, encoding="utf-8") as file:
+            for line in file:
                 parts = line.split()
-                shape = Shape.create(parts[0]) if len(parts) == 5 else None
+                if not parts:
+                    continue
+                shape = shape_types.create(parts[0]) if len(parts) == 5 else None
                 try:
-                    nums = [float(p) for p in parts[1:]]
+                    numbers = [to_number(part) for part in parts[1:]]
                 except ValueError:
                     shape = None
-                if shape is None or self.count >= self.N:
+                if shape is None or self.count >= SIZE:
                     skipped += 1
                     continue
-                shape.restore(*nums)
-                shape.show(self.canvas)
-                self.pcshape[self.count] = shape
+                shape.set(*numbers)
+                self.items[self.count] = shape
                 self.count += 1
                 loaded += 1
-        self._notify("loaded")
+        self.redraw()
+        self.notify()
         return loaded, skipped
