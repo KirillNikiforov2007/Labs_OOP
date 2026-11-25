@@ -1,117 +1,113 @@
 from abc import ABC, abstractmethod
-from contextlib import contextmanager
+
+SHAPE_TAG = "shape"
+RUBBER_TAG = "rubber"
+
+OUTLINE_COLOR = "black"
+RUBBER_COLOR = "red"
+RUBBER_DASH = (4, 4)
+RECT_FILL = "gray"
+DOT_RADIUS = 2
+CIRCLE_RADIUS = 6
+CIRCLE_FILL = "yellow"
+LINE_CIRCLES_COLOR = "blue"
+CUBE_COLOR = "darkred"
 
 
 class Shape(ABC):
-    name = "Фігура"
+    fill = ""
+    outline = OUTLINE_COLOR
 
     def __init__(self):
-        self.x1 = self.y1 = self.x2 = self.y2 = 0
-        self.ids = []
+        self.x1 = 0
+        self.y1 = 0
+        self.x2 = 0
+        self.y2 = 0
 
     def set(self, x1, y1, x2, y2):
-        self.x1, self.y1, self.x2, self.y2 = x1, y1, x2, y2
+        self.x1 = x1
+        self.y1 = y1
+        self.x2 = x2
+        self.y2 = y2
+
+    def show(self, canvas):
+        self.draw(canvas, self.fill, self.outline, SHAPE_TAG, None)
+
+    def show_rubber(self, canvas):
+        self.draw(canvas, "", RUBBER_COLOR, RUBBER_TAG, RUBBER_DASH)
+
+    def draw_part(self, part, canvas, fill, color, tag, dash, x1, y1, x2, y2):
+        saved = (self.x1, self.y1, self.x2, self.y2)
+        self.set(x1, y1, x2, y2)
+        part.draw(self, canvas, fill, color, tag, dash)
+        self.set(*saved)
 
     @abstractmethod
-    def show(self, canvas, rubber=False):
+    def draw(self, canvas, fill, color, tag, dash):
         pass
 
-    def hide(self, canvas):
-        for i in self.ids:
-            canvas.delete(i)
-        self.ids.clear()
 
-    @contextmanager
-    def _coords(self, x1, y1, x2, y2):
-        old = (self.x1, self.y1, self.x2, self.y2)
-        Shape.set(self, x1, y1, x2, y2)
-        try:
-            yield
-        finally:
-            Shape.set(self, *old)
-
-    @staticmethod
-    def _style(rubber, outline, fill):
-        if rubber:
-            return dict(outline="black", dash=(4, 4), fill="")
-        return dict(outline=outline, fill=fill or "")
+class Dot(Shape):
+    def draw(self, canvas, fill, color, tag, dash):
+        canvas.create_oval(
+            self.x2 - DOT_RADIUS, self.y2 - DOT_RADIUS,
+            self.x2 + DOT_RADIUS, self.y2 + DOT_RADIUS,
+            outline=color, fill=color, tags=tag,
+        )
 
 
-class PointShape(Shape):
-    name = "Крапка"
-
-    def set(self, x1, y1, x2, y2):
-        Shape.set(self, x2, y2, x2, y2)
-
-    def show(self, canvas, rubber=False):
-        r = 3
-        st = self._style(rubber, "black", "black")
-        self.ids.append(canvas.create_oval(self.x2 - r, self.y2 - r, self.x2 + r, self.y2 + r, **st))
+class Line(Shape):
+    def draw(self, canvas, fill, color, tag, dash):
+        canvas.create_line(
+            self.x1, self.y1, self.x2, self.y2,
+            fill=color, width=1, tags=tag, dash=dash,
+        )
 
 
-class LineShape(Shape):
-    name = "Лінія"
-    line_color = "black"
+class Rectangle(Shape):
+    fill = RECT_FILL
 
-    def show(self, canvas, rubber=False):
-        kw = dict(fill="black", dash=(4, 4)) if rubber else dict(fill=self.line_color)
-        self.ids.append(canvas.create_line(self.x1, self.y1, self.x2, self.y2, **kw))
-
-
-class RectShape(Shape):
-    name = "Прямокутник"
-    outline = "black"
-    fill_color = "gray"
-
-    def set(self, x1, y1, x2, y2):
-        Shape.set(self, 2 * x1 - x2, 2 * y1 - y2, x2, y2)
-
-    def show(self, canvas, rubber=False):
-        st = self._style(rubber, self.outline, self.fill_color)
-        self.ids.append(canvas.create_rectangle(self.x1, self.y1, self.x2, self.y2, **st))
+    def draw(self, canvas, fill, color, tag, dash):
+        dx = self.x2 - self.x1
+        dy = self.y2 - self.y1
+        canvas.create_rectangle(
+            self.x1 - dx, self.y1 - dy, self.x1 + dx, self.y1 + dy,
+            outline=color, fill=fill, tags=tag, dash=dash,
+        )
 
 
-class EllipseShape(Shape):
-    name = "Еліпс"
-    outline = "black"
-    fill_color = None
-
-    def show(self, canvas, rubber=False):
-        st = self._style(rubber, self.outline, self.fill_color)
-        self.ids.append(canvas.create_oval(self.x1, self.y1, self.x2, self.y2, **st))
+class Ellipse(Shape):
+    def draw(self, canvas, fill, color, tag, dash):
+        canvas.create_oval(
+            self.x1, self.y1, self.x2, self.y2,
+            outline=color, fill=fill, tags=tag, dash=dash,
+        )
 
 
-class LineOShape(LineShape, EllipseShape):
-    name = "Лінія з кружечками"
-    line_color = "blue"
-    fill_color = "yellow"
-    R = 8
+class LineCircles(Line, Ellipse):
+    fill = CIRCLE_FILL
+    outline = LINE_CIRCLES_COLOR
 
-    def show(self, canvas, rubber=False):
+    def draw(self, canvas, fill, color, tag, dash):
+        x1, y1, x2, y2 = self.x1, self.y1, self.x2, self.y2
+        Line.draw(self, canvas, fill, color, tag, dash)
+        r = CIRCLE_RADIUS
+        for x, y in ((x1, y1), (x2, y2)):
+            self.draw_part(Ellipse, canvas, fill, color, tag, dash, x - r, y - r, x + r, y + r)
+
+
+class Cube(Line, Rectangle):
+    fill = ""
+    outline = CUBE_COLOR
+
+    def draw(self, canvas, fill, color, tag, dash):
         ax, ay, bx, by = self.x1, self.y1, self.x2, self.y2
-        R = self.R
-        LineShape.show(self, canvas, rubber)
-        for cx, cy in ((ax, ay), (bx, by)):
-            with self._coords(cx - R, cy - R, cx + R, cy + R):
-                EllipseShape.show(self, canvas, rubber)
-
-
-class CubeShape(LineShape, RectShape):
-    name = "Каркас куба"
-    line_color = "darkred"
-    fill_color = None
-
-    def set(self, x1, y1, x2, y2):
-        Shape.set(self, x1, y1, x2, y2)
-
-    def show(self, canvas, rubber=False):
-        ax, ay, bx, by = self.x1, self.y1, self.x2, self.y2
-        dx, dy = (bx - ax) / 4, (by - ay) / 4
-        fx1, fy1, fx2, fy2 = ax, ay + dy, bx - dx, by
-        for (p, q, r, s) in ((fx1, fy1, fx2, fy2),
-                             (fx1 + dx, fy1 - dy, fx2 + dx, fy2 - dy)):
-            with self._coords(p, q, r, s):
-                RectShape.show(self, canvas, rubber)
-        for (p, q) in ((fx1, fy1), (fx2, fy1), (fx1, fy2), (fx2, fy2)):
-            with self._coords(p, q, p + dx, q - dy):
-                LineShape.show(self, canvas, rubber)
+        dx = (bx - ax) / 4
+        dy = (by - ay) / 4
+        front = (ax, ay + dy, bx - dx, by)
+        back = (ax + dx, ay, bx, by - dy)
+        for x1, y1, x2, y2 in (front, back):
+            self.draw_part(Rectangle, canvas, fill, color, tag, dash, (x1 + x2) / 2, (y1 + y2) / 2, x2, y2)
+        fx1, fy1, fx2, fy2 = front
+        for x, y in ((fx1, fy1), (fx2, fy1), (fx1, fy2), (fx2, fy2)):
+            self.draw_part(Line, canvas, fill, color, tag, dash, x, y, x + dx, y - dy)

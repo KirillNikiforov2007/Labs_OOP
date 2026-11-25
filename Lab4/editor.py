@@ -1,52 +1,75 @@
-from shapes import PointShape, LineShape, RectShape, EllipseShape, LineOShape, CubeShape
+import shapes
 
-SHAPE_TYPES = [PointShape, LineShape, RectShape, EllipseShape, LineOShape, CubeShape]
+SIZE = 117
+
+TYPES = [
+    ("dot", "Крапка", shapes.Dot),
+    ("line", "Лінія", shapes.Line),
+    ("rectangle", "Прямокутник", shapes.Rectangle),
+    ("ellipse", "Еліпс", shapes.Ellipse),
+    ("line_circles", "Лінія з кружечками", shapes.LineCircles),
+    ("cube", "Каркас куба", shapes.Cube),
+]
+
+LABELS = {key: label for key, label, shape_class in TYPES}
 
 
-class MyEditor:
-    N = 117
-
+class ShapeEditor:
     def __init__(self, canvas):
         self.canvas = canvas
-        self.pcshape = [None] * self.N
+        self.items = [None] * SIZE
         self.count = 0
-        self.type = 0
-        self.current = None
-        self.start = (0, 0)
+        self.current_type = TYPES[0][0]
+        self.shape = None
+        self.start_x = 0
+        self.start_y = 0
 
-    def set_type(self, index):
-        self.type = index
+    def set_type(self, key):
+        self.current_type = key
 
-    def on_press(self, x, y):
-        if self.current or self.count >= self.N:
-            self.canvas.bell()
+    def create_shape(self):
+        for key, label, shape_class in TYPES:
+            if key == self.current_type:
+                return shape_class()
+
+    def press(self, x, y):
+        self.start_x = x
+        self.start_y = y
+        self.shape = self.create_shape()
+        self.drag(x, y)
+
+    def drag(self, x, y):
+        if self.shape is None:
             return
-        self.start = (x, y)
-        self.current = SHAPE_TYPES[self.type]()
-        self._update(x, y, rubber=True)
+        self.shape.set(self.start_x, self.start_y, x, y)
+        self.canvas.delete(shapes.RUBBER_TAG)
+        self.shape.show_rubber(self.canvas)
 
-    def on_motion(self, x, y):
-        if self.current:
-            self._update(x, y, rubber=True)
+    def release(self, x, y):
+        if self.shape is None:
+            return True
+        self.shape.set(self.start_x, self.start_y, x, y)
+        self.canvas.delete(shapes.RUBBER_TAG)
+        saved = self.add(self.shape)
+        self.shape = None
+        self.redraw()
+        return saved
 
-    def on_release(self, x, y):
-        if not self.current:
-            return
-        self._update(x, y, rubber=False)
-        self.pcshape[self.count] = self.current
+    def add(self, shape):
+        if self.count >= SIZE:
+            return False
+        self.items[self.count] = shape
         self.count += 1
-        self.current = None
+        return True
 
-    def _update(self, x, y, rubber):
-        self.current.hide(self.canvas)
-        self.current.set(*self.start, x, y)
-        self.current.show(self.canvas, rubber)
+    def redraw(self):
+        self.canvas.delete(shapes.SHAPE_TAG)
+        for index in range(self.count):
+            self.items[index].show(self.canvas)
 
-    def destroy(self):
-        for i in range(self.count):
-            self.pcshape[i].hide(self.canvas)
-            self.pcshape[i] = None
-        if self.current:
-            self.current.hide(self.canvas)
-            self.current = None
+    def clear(self):
+        self.canvas.delete(shapes.SHAPE_TAG)
+        self.canvas.delete(shapes.RUBBER_TAG)
+        self.items = [None] * SIZE
         self.count = 0
+        self.shape = None

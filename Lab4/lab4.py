@@ -1,62 +1,75 @@
 import tkinter as tk
 from tkinter import messagebox
-from editor import MyEditor, SHAPE_TYPES
 
-NAMES = [t.name for t in SHAPE_TYPES]
+import editor
+import toolbar
 
 
-class App:
+class MainWindow(tk.Tk):
     def __init__(self):
-        self.root = tk.Tk()
-        self.root.geometry("900x600")
-        self.editor = None
-        self.var = tk.IntVar(value=0)
+        super().__init__()
+        self.geometry("800x600")
 
-        self._build_menu()
-        from toolbar import AppToolbar
-        self.toolbar = AppToolbar(self.root, NAMES, self.select)
+        self.type_var = tk.StringVar()
+        self.editor = None
+
+        self.create_menu()
+
+        self.toolbar = toolbar.ShapeToolbar(self, editor.TYPES, self.type_var, self.select_type)
         self.toolbar.pack(side="top", fill="x")
-        self.canvas = tk.Canvas(self.root, bg="white", cursor="crosshair")
+
+        self.canvas = tk.Canvas(self, bg="white", highlightthickness=0, cursor="crosshair")
         self.canvas.pack(fill="both", expand=True)
 
-        self.canvas.bind("<ButtonPress-1>", lambda e: self.editor.on_press(e.x, e.y))
-        self.canvas.bind("<B1-Motion>", lambda e: self.editor.on_motion(e.x, e.y))
-        self.canvas.bind("<ButtonRelease-1>", lambda e: self.editor.on_release(e.x, e.y))
-        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.editor = editor.ShapeEditor(self.canvas)
+        self.select_type(editor.TYPES[0][0])
 
-        self.start()
+        self.canvas.bind("<ButtonPress-1>", self.on_press)
+        self.canvas.bind("<B1-Motion>", self.on_move)
+        self.canvas.bind("<ButtonRelease-1>", self.on_release)
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
 
-    def _build_menu(self):
-        bar = tk.Menu(self.root)
-        file_m, obj_m, help_m = tk.Menu(bar, tearoff=0), tk.Menu(bar, tearoff=0), tk.Menu(bar, tearoff=0)
-        file_m.add_command(label="Вихід", command=self.on_close)
-        for i, n in enumerate(NAMES):
-            obj_m.add_radiobutton(label=n, variable=self.var, value=i, command=lambda i=i: self.select(i))
-        help_m.add_command(label="Про програму",
-                           command=lambda: messagebox.showinfo("Про програму", "Lab4: графічний редактор об'єктів"))
-        bar.add_cascade(label="Файл", menu=file_m)
-        bar.add_cascade(label="Об'єкти", menu=obj_m)
-        bar.add_cascade(label="Довідка", menu=help_m)
-        self.root.config(menu=bar)
+    def create_menu(self):
+        menubar = tk.Menu(self)
 
-    def start(self):
-        self.editor = MyEditor(self.canvas)
-        self.select(0)
+        file_menu = tk.Menu(menubar, tearoff=False)
+        file_menu.add_command(label="Вихід", command=self.on_close)
 
-    def select(self, index):
-        self.editor.set_type(index)
-        self.var.set(index)
-        self.toolbar.select(index)
-        self.root.title(f"Lab4 - {NAMES[index]}")
+        objects_menu = tk.Menu(menubar, tearoff=False)
+        for key, label, shape_class in editor.TYPES:
+            objects_menu.add_command(label=label, command=lambda key=key: self.select_type(key))
+
+        help_menu = tk.Menu(menubar, tearoff=False)
+        help_menu.add_command(label="Про програму", command=self.show_about)
+
+        menubar.add_cascade(label="Файл", menu=file_menu)
+        menubar.add_cascade(label="Об’єкти", menu=objects_menu)
+        menubar.add_cascade(label="Довідка", menu=help_menu)
+        self.config(menu=menubar)
+
+    def select_type(self, key):
+        self.editor.set_type(key)
+        self.type_var.set(key)
+        self.title(f"Lab4 — {editor.LABELS[key]}")
+
+    def show_about(self):
+        messagebox.showinfo("Довідка", "Lab4. Графічний редактор об’єктів")
+
+    def on_press(self, event):
+        self.editor.press(event.x, event.y)
+
+    def on_move(self, event):
+        self.editor.drag(event.x, event.y)
+
+    def on_release(self, event):
+        if not self.editor.release(event.x, event.y):
+            messagebox.showinfo("Lab4", f"Масив заповнений: {editor.SIZE} об’єктів")
 
     def on_close(self):
-        self.editor.destroy()
+        self.editor.clear()
         self.editor = None
-        self.root.destroy()
-
-    def run(self):
-        self.root.mainloop()
+        self.destroy()
 
 
 if __name__ == "__main__":
-    App().run()
+    MainWindow().mainloop()
