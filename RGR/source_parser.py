@@ -1,327 +1,129 @@
 import ast
 import os
 
-from model import (
-    AGGREGATION, ASSOCIATION, COMPOSITION, DEPENDENCY,
-    AttributeInfo, ClassInfo, MethodInfo, ModuleInfo, ProjectModel, Usage,
-)
+from model import ClassInfo, ProjectModel
 
-SKIP_DIRS = {"__pycache__", "venv", "env", "node_modules", "build", "dist", "site-packages"}
-ABSTRACT_BASES = {"ABC", "ABCMeta"}
-SIMPLE_TYPES = {"list", "dict", "set", "tuple", "str", "int", "float", "bool", "bytes"}
-IGNORED_ATTRIBUTES = {"__slots__", "__all__"}
+SKIP_DIRS = {"__pycache__", "venv", ".venv", ".git", "build", "dist"}
 
 
-def annotation_text(node):
-    if node is None:
-        return ""
-    try:
-        return ast.unparse(node)
-    except Exception:
-        return ""
+def visibility(name):
+    if name.startswith("__") and not name.endswith("__"):
+        return "-"
+    if name.startswith("_") and not name.startswith("__"):
+        return "#"
+    return "+"
 
 
-def dotted(node):
+def name_of(node):
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Attribute):
-        prefix = dotted(node.value)
-        return f"{prefix}.{node.attr}" if prefix else node.attr
+        return node.attr
     if isinstance(node, ast.Subscript):
-        return dotted(node.value)
-    if isinstance(node, ast.Call):
-        return dotted(node.func)
+        return name_of(node.value)
     return ""
 
 
 def names_in(node):
-    result = []
-    if node is None:
-        return result
-    for child in ast.walk(node):
-        if isinstance(child, ast.Name):
-            result.append(child.id)
-        elif isinstance(child, ast.Attribute):
-            result.append(child.attr)
-        elif isinstance(child, ast.Constant) and isinstance(child.value, str):
-            try:
-                expression = ast.parse(child.value, mode="eval")
-            except SyntaxError:
-                continue
-            result.extend(names_in(expression))
+    result = set()
+    for item in ast.walk(node):
+        if isinstance(item, ast.Name):
+            result.add(item.id)
+        elif isinstance(item, ast.Attribute):
+            result.add(item.attr)
     return result
 
 
-def call_target(node):
-    function = node.func
-    if isinstance(function, ast.Name):
-        return function.id, False, ""
-    if isinstance(function, ast.Attribute):
-        if function.attr[:1].isupper():
-            return function.attr, False, ""
-        owner = dotted(function.value).split(".")[-1]
-        if owner[:1].isupper():
-            return owner, True, function.attr
-    return "", False, ""
-
-
-def call_name(node):
-    return call_target(node)[0]
-
-
-def camel_case(name):
-    parts = name.strip("_").split("_")
-    return "".join(part[:1].upper() + part[1:] for part in parts if part)
-
-
-def type_from_call(name):
-    if name[:1].isupper() or name in SIMPLE_TYPES:
-        return name
-    return ""
-
-
-def infer_type(value):
-    if isinstance(value, ast.Constant):
-        return "" if value.value is None else type(value.value).__name__
-    if isinstance(value, ast.Call):
-        return type_from_call(call_name(value))
-    if isinstance(value, (ast.List, ast.ListComp)):
-        return "list"
-    if isinstance(value, ast.BinOp):
-        if isinstance(value.left, ast.List) or isinstance(value.right, ast.List):
-            return "list"
-        return ""
-    if isinstance(value, (ast.Dict, ast.DictComp)):
-        return "dict"
-    if isinstance(value, ast.Tuple):
-        return "tuple"
-    if isinstance(value, (ast.Set, ast.SetComp)):
-        return "set"
-    if isinstance(value, ast.JoinedStr):
-        return "str"
-    return ""
-
-
-def first_line(text):
-    if not text:
-        return ""
-    return text.strip().splitlines()[0]
-
-
-class ClassBuilder:
-    def __init__(self, module, node):
+class ClassReader:
+    def __init__(self, node, module):
         self.node = node
-        self.info = ClassInfo(
-            node.name, module.name, module.path, node.lineno,
-            doc=first_line(ast.get_docstring(node)),
-        )
-        self.dataclass = any(dotted(item).split(".")[-1] == "dataclass" for item in node.decorator_list)
+        self.info = ClassInfo(node.name, module)
+        self.attribute_names = set()
 
-    def build(self):
+    def read(self):
         for base in self.node.bases:
-            text = dotted(base)
-            if text:
-                self.info.bases.append(text)
-                if text.split(".")[-1] in ABSTRACT_BASES:
-                    self.info.abstract = True
-        for keyword in self.node.keywords:
-            if keyword.arg == "metaclass" and dotted(keyword.value).split(".")[-1] in ABSTRACT_BASES:
+            name = name_of(base)
+            self.info.bases.append(name)
+            if name == "ABC":
                 self.info.abstract = True
-        for statement in self.node.body:
-            self.add_member(statement)
-        if any(method.abstract for method in self.info.methods):
-            self.info.abstract = True
+        for item in self.node.body:
+            if isinstance(item, ast.FunctionDef):
+                self.read_method(item)
+            elif isinstance(item, ast.Assign):
+                for target in item.targets:
+                    if isinstance(target, ast.Name):
+                        self.add_attribute(target.id)
+            elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+                self.add_attribute(item.target.id, ast.unparse(item.annotation))
+                self.info.mentions |= names_in(item.annotation)
         return self.info
 
-    def use(self, name, kind):
-        if name:
-            self.info.usages.append(Usage(name, kind))
-
-    def add_member(self, statement):
-        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            self.add_method(statement)
-        elif isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
-            self.add_class_attribute(statement.target.id, statement.value, statement.annotation)
-        elif isinstance(statement, ast.Assign):
-            for target in statement.targets:
-                if isinstance(target, ast.Name):
-                    self.add_class_attribute(target.id, statement.value, None)
-
-    def add_class_attribute(self, name, value, annotation):
-        if name in IGNORED_ATTRIBUTES:
+    def add_attribute(self, name, type_name=""):
+        if name in self.attribute_names:
             return
-        type_name = annotation_text(annotation)
-        if not type_name and value is not None:
-            type_name = infer_type(value)
-        for item in names_in(annotation):
-            self.use(item, ASSOCIATION)
-        if isinstance(value, ast.Call):
-            self.use(call_name(value), ASSOCIATION)
-        self.store_attribute(name, type_name, not (self.dataclass and annotation is not None))
+        self.attribute_names.add(name)
+        label = f"{visibility(name)} {name}"
+        if type_name:
+            label += f": {type_name}"
+        self.info.attributes.append(label)
 
-    def store_attribute(self, name, type_name, static, prop=False):
-        existing = self.info.attribute(name)
-        if existing is None:
-            self.info.attributes.append(AttributeInfo(name, type_name, static, prop))
-            if not static and not prop:
-                self.use(camel_case(name), ASSOCIATION)
-        elif not existing.type_name and type_name:
-            existing.type_name = type_name
-
-    def format_parameter(self, argument):
-        text = argument.arg
-        annotation = annotation_text(argument.annotation)
-        return f"{text}: {annotation}" if annotation else text
-
-    def parameters(self, arguments, skip_first):
-        items = list(arguments.posonlyargs) + list(arguments.args)
-        if skip_first and items:
-            items = items[1:]
-        result = [self.format_parameter(item) for item in items]
-        for item in items:
-            self.use(camel_case(item.arg), DEPENDENCY)
-        if arguments.vararg:
-            result.append("*" + arguments.vararg.arg)
-        result.extend(self.format_parameter(item) for item in arguments.kwonlyargs)
-        if arguments.kwarg:
-            result.append("**" + arguments.kwarg.arg)
-        return result
-
-    def add_method(self, function):
-        decorators = [dotted(item) for item in function.decorator_list]
-        names = {item.split(".")[-1] for item in decorators}
-        if names & {"setter", "deleter"}:
-            return
-        returns = annotation_text(function.returns)
-        if names & {"property", "cached_property"}:
-            self.store_attribute(function.name, returns, False, True)
-            for item in names_in(function.returns):
-                self.use(item, DEPENDENCY)
-            return
-        static = "staticmethod" in names
-        class_method = "classmethod" in names
-        abstract = "abstractmethod" in names
-        if self.info.method(function.name) is None:
-            self.info.methods.append(MethodInfo(
-                function.name, self.parameters(function.args, not static),
-                returns, static, class_method, abstract,
-            ))
-        self.scan_signature(function)
-        self.scan_body(function, static, class_method)
-
-    def scan_signature(self, function):
-        arguments = function.args
-        every = list(arguments.posonlyargs) + list(arguments.args) + list(arguments.kwonlyargs)
-        for argument in every:
-            for item in names_in(argument.annotation):
-                self.use(item, DEPENDENCY)
-        for item in names_in(function.returns):
-            self.use(item, DEPENDENCY)
-
-    def scan_body(self, function, static, class_method):
-        arguments = function.args
-        positional = list(arguments.posonlyargs) + list(arguments.args)
-        owner = positional[0].arg if positional and not static else None
-        annotated = {item.arg: item.annotation for item in positional + list(arguments.kwonlyargs) if item.annotation}
+    def read_method(self, function):
+        parameters = [item.arg for item in function.args.args if item.arg not in ("self", "cls")]
+        self.info.methods.append(f"{visibility(function.name)} {function.name}({', '.join(parameters)})")
+        if any(name_of(item) == "abstractmethod" for item in function.decorator_list):
+            self.info.abstract = True
+        for item in function.args.args:
+            if item.annotation is not None:
+                self.info.mentions |= names_in(item.annotation)
         for node in ast.walk(function):
-            if isinstance(node, ast.Call):
-                self.use(call_name(node), DEPENDENCY)
-                self.scan_container_call(node, owner)
-            elif isinstance(node, ast.Assign):
+            if isinstance(node, ast.Assign):
                 for target in node.targets:
-                    self.add_owned_attribute(target, owner, node.value, None, annotated, class_method)
-            elif isinstance(node, ast.AnnAssign):
-                self.add_owned_attribute(node.target, owner, node.value, node.annotation, annotated, class_method)
+                    self.read_self_attribute(target, node.value)
+            elif isinstance(node, ast.Call):
+                self.read_call(node)
 
-    def scan_container_call(self, node, owner):
-        function = node.func
-        if owner is None or not isinstance(function, ast.Attribute):
-            return
-        if function.attr not in {"append", "add", "insert", "extend", "setdefault"}:
-            return
-        holder = function.value
-        if not (isinstance(holder, ast.Attribute) and isinstance(holder.value, ast.Name) and holder.value.id == owner):
-            return
-        for argument in node.args:
-            if isinstance(argument, ast.Call):
-                self.use(call_name(argument), COMPOSITION)
+    def read_call(self, node):
+        name = name_of(node.func)
+        if name[:1].isupper():
+            self.info.creates.add(name)
+        elif isinstance(node.func, ast.Attribute):
+            owner = name_of(node.func.value)
+            if owner[:1].isupper():
+                self.info.mentions.add(owner)
 
-    def add_owned_attribute(self, target, owner, value, annotation, annotated, class_method):
-        if owner is None:
+    def read_self_attribute(self, target, value):
+        if not (isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "self"):
             return
-        if not (isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == owner):
-            return
-        type_name = annotation_text(annotation)
-        for item in names_in(annotation):
-            self.use(item, ASSOCIATION)
+        type_name = ""
         if isinstance(value, ast.Call):
-            created, factory, method = call_target(value)
-            kind = ASSOCIATION if factory and method.startswith("get") else COMPOSITION
-            self.use(created, kind)
-            if not type_name:
-                type_name = type_from_call(created)
-        elif isinstance(value, ast.Name) and value.id in annotated:
-            parameter = annotated[value.id]
-            if not type_name:
-                type_name = annotation_text(parameter)
-            for item in names_in(parameter):
-                self.use(item, AGGREGATION)
-        elif not type_name and value is not None:
-            type_name = infer_type(value)
-        self.store_attribute(target.attr, type_name, class_method)
-
-
-class ModuleVisitor(ast.NodeVisitor):
-    def __init__(self, model, module):
-        self.model = model
-        self.module = module
-
-    def visit_Import(self, node):
-        for alias in node.names:
-            self.module.raw_imports.append((alias.name, 0, []))
-
-    def visit_ImportFrom(self, node):
-        names = [alias.name for alias in node.names]
-        self.module.raw_imports.append((node.module or "", node.level or 0, names))
-
-    def visit_ClassDef(self, node):
-        self.model.add_class(ClassBuilder(self.module, node).build())
-        self.generic_visit(node)
+            created = name_of(value.func)
+            if created[:1].isupper():
+                type_name = created
+        self.add_attribute(target.attr, type_name)
 
 
 class ProjectParser:
     def __init__(self, root):
         self.root = os.path.abspath(root)
 
-    def files(self):
+    def python_files(self):
         for folder, directories, names in os.walk(self.root):
-            directories[:] = sorted(
-                item for item in directories if item not in SKIP_DIRS and not item.startswith(".")
-            )
+            directories[:] = sorted(item for item in directories if item not in SKIP_DIRS)
             for name in sorted(names):
                 if name.endswith(".py"):
                     yield os.path.join(folder, name)
 
-    def module_name(self, path):
-        relative = os.path.relpath(path, self.root)[:-3]
-        parts = relative.split(os.sep)
-        is_package = parts[-1] == "__init__"
-        if is_package:
-            parts = parts[:-1]
-        return ".".join(parts) or os.path.basename(self.root), is_package
-
     def parse(self):
-        model = ProjectModel(self.root)
-        for path in self.files():
-            name, is_package = self.module_name(path)
+        model = ProjectModel()
+        for path in self.python_files():
+            module = os.path.splitext(os.path.relpath(path, self.root))[0].replace(os.sep, ".")
             try:
                 with open(path, "rb") as file:
-                    tree = ast.parse(file.read(), filename=path)
-            except (SyntaxError, ValueError, OSError, RecursionError):
-                model.errors.append(path)
+                    tree = ast.parse(file.read())
+            except (SyntaxError, ValueError, OSError):
                 continue
-            module = ModuleInfo(name, path, is_package)
-            model.add_module(module)
-            ModuleVisitor(model, module).visit(tree)
-        model.build()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef):
+                    model.add_class(ClassReader(node, module).read())
+        model.build_relations()
         return model
